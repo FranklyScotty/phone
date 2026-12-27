@@ -25,11 +25,13 @@ jobs:
           arch: x86_64
           profile: pixel_6
           script: bash smoke.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: shots
+      # The newest screenshots of the test, on a branch of their own
+      - if: always()
+        run: |
+          [ -d shots ] || exit 0
+          cd shots && git init -q -b shots && git add -A
+          git -c user.name=build -c user.email=build@localhost commit -qm "Build ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shots
       - run: gh release create v${{ github.run_number }} crossbar.apk --title "Build ${{ github.run_number }}" --target "$GITHUB_SHA" --notes ""
         env:
           GH_TOKEN: ${{ github.token }}
