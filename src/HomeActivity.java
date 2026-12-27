@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherApps;
+import android.content.res.TypedArray;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
@@ -20,16 +21,21 @@ import android.os.UserHandle;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.format.DateFormat;
+import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 import java.io.File;
@@ -57,6 +63,7 @@ public class HomeActivity extends Activity implements MenuView.Host {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private Apps apps;
+    private Tabs tabs;
     private List<Item> all = new ArrayList<>();
     private WaveView wave;
     private MenuView menu;
@@ -84,6 +91,7 @@ public class HomeActivity extends Activity implements MenuView.Host {
         getWindow().setNavigationBarContrastEnforced(false);
         prefs = getSharedPreferences("crossbar", MODE_PRIVATE);
         apps = new Apps(this, prefs);
+        tabs = new Tabs(prefs);
 
         FrameLayout root = new FrameLayout(this);
         wave = new WaveView(this);
@@ -143,7 +151,7 @@ public class HomeActivity extends Activity implements MenuView.Host {
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         closeSearch();
-        menu.goTo(Apps.FAVOURITES);
+        menu.goToTab(tabs.home());
     }
 
     /** The clock, and what depends on the date or on the battery saver. */
@@ -166,19 +174,15 @@ public class HomeActivity extends Activity implements MenuView.Host {
 
     private void rebuild() {
         List<MenuView.Column> columns = new ArrayList<>();
-        for (int i = 0; i < Apps.NAMES.length; i++) columns.add(new MenuView.Column(Apps.NAMES[i], Apps.GLYPHS[i]));
-        columns.get(Apps.SETTINGS).items = settings();
-        for (String key : apps.favourites())
-            for (Item i : all) if (i.key.equals(key) && !apps.hidden(i)) columns.get(Apps.FAVOURITES).items.add(i);
-        for (Item i : all) {
-            int c = apps.category(i);
-            if (!apps.hidden(i)) columns.get(c >= Apps.APPS && c < columns.size() ? c : Apps.APPS).items.add(i);
+        for (Tabs.Tab t : tabs.all) {
+            MenuView.Column c = new MenuView.Column(t.id, t.name, t.glyph);
+            c.items = t.id == Apps.SETTINGS ? settings() : appsIn(t);
+            if (c.items.isEmpty())
+                c.items.add(all.isEmpty() ? new Item("Loading…", "", Glyphs.INFO, null)
+                    : new Item("Nothing here yet", "Tap to choose apps", Glyphs.INFO, () -> pickApps(t)));
+            columns.add(c);
         }
-        for (int i = 1; i < columns.size(); i++)
-            if (columns.get(i).items.isEmpty())
-                columns.get(i).items.add(new Item(all.isEmpty() ? "Loading…" : "Nothing here yet",
-                    all.isEmpty() ? "" : i == Apps.FAVOURITES ? "Hold an app to add it" : "Hold an app to move it here", Glyphs.INFO, null));
-        menu.setColumns(columns, Apps.FAVOURITES);
+        menu.setColumns(columns, tabs.home());
         if (search.getVisibility() == View.VISIBLE) results();
     }
 
@@ -194,6 +198,7 @@ public class HomeActivity extends Activity implements MenuView.Host {
         s.add(system("All system settings", Glyphs.SETTINGS, Settings.ACTION_SETTINGS));
         s.add(new Item("Background color", photo().exists() ? "Behind your wallpaper" : c < 0 ? "Changes with the month" : COLOUR_NAMES[c], Glyphs.COLOUR, this::pickColour));
         s.add(new Item("Wallpaper", photo().exists() ? "Your photo" : "None", Glyphs.PICTURE, this::wallpaper));
+        s.add(new Item("Tabs", "Add, rename, move or remove", Glyphs.TABS, this::pickTab));
         s.add(new Item("Moving wave", moving ? "On; stops in Battery Saver" : "Off", Glyphs.WAVE, () -> {
             prefs.edit().putBoolean("moving", !moving).apply();
             refresh();
@@ -353,10 +358,17 @@ public class HomeActivity extends Activity implements MenuView.Host {
                 apps.saveFavourites(favourites);
             });
         }
-        names.add("Move to another category");
+        names.add("Move to another tab");
         actions.add(() -> {
-            String[] to = java.util.Arrays.copyOfRange(Apps.NAMES, Apps.APPS, Apps.NAMES.length);
-            choose("Move " + i.label + " to", to, n -> { apps.setCategory(i, n + Apps.APPS); rebuild(); });
+            List<Tabs.Tab> to = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            for (Tabs.Tab t : tabs.all) if (Tabs.holdsApps(t.id)) { to.add(t); labels.add(t.name); }
+            labels.add("New tab…");
+            choose("Move " + i.label + " to", labels.toArray(new String[0]), n -> {
+                if (n == to.size()) { newTab(t -> { apps.setCategory(i, t.id); rebuild(); menu.goToTab(t.id); }); return; }
+                apps.setCategory(i, to.get(n).id);
+                rebuild();
+            });
         });
         names.add("Hide");
         actions.add(() -> apps.hide(i, true));
@@ -372,6 +384,133 @@ public class HomeActivity extends Activity implements MenuView.Host {
         actions.add(() -> open(new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", i.app.getPackageName(), null))
             .putExtra(Intent.EXTRA_USER, i.user)));
         choose(i.label, names.toArray(new String[0]), n -> { actions.get(n).run(); rebuild(); });
+    }
+
+    // ---- Tabs
+
+    private interface TabChoice { void take(Tabs.Tab t); }
+    private interface TextChoice { void take(String s); }
+
+    private List<Item> appsIn(Tabs.Tab t) {
+        List<Item> in = new ArrayList<>();
+        if (t.id == Apps.FAVOURITES) {
+            for (String key : apps.favourites())
+                for (Item i : all) if (i.key.equals(key) && !apps.hidden(i)) in.add(i);
+        } else {
+            for (Item i : all) if (!apps.hidden(i) && apps.category(i, tabs) == t.id) in.add(i);
+        }
+        return in;
+    }
+
+    private void pickTab() {
+        List<String> names = new ArrayList<>();
+        names.add("Add a tab");
+        for (Tabs.Tab t : tabs.all) names.add(t.name);
+        if (tabs.incomplete()) names.add("Bring back the original tabs");
+        choose("Tabs", names.toArray(new String[0]), n -> {
+            if (n == 0) addTab();
+            else if (n <= tabs.all.size()) tab(tabs.all.get(n - 1).id);
+            else { tabs.restore(); rebuild(); }
+        });
+    }
+
+    private void addTab() { newTab(t -> { rebuild(); menu.goToTab(t.id); pickApps(t); }); }
+
+    private void newTab(TabChoice then) {
+        askName("New tab", "", "Next", name -> pickIcon(glyph -> then.take(tabs.add(name, glyph))));
+    }
+
+    /** What can be done with a tab: from holding it, or from Settings > Tabs. */
+    @Override public void tab(int id) {
+        Tabs.Tab t = tabs.find(id);
+        if (t == null) return;
+        int place = tabs.all.indexOf(t);
+        List<String> names = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        if (id != Apps.SETTINGS) { names.add("Choose apps"); actions.add(() -> pickApps(t)); }
+        names.add("Rename");
+        actions.add(() -> askName("Rename " + t.name, t.name, "Save", s -> { tabs.rename(t, s); rebuild(); }));
+        names.add("Change icon");
+        actions.add(() -> pickIcon(g -> { tabs.icon(t, g); rebuild(); }));
+        if (place > 0) { names.add("Move left"); actions.add(() -> { tabs.move(t, -1); rebuild(); }); }
+        if (place < tabs.all.size() - 1) { names.add("Move right"); actions.add(() -> { tabs.move(t, 1); rebuild(); }); }
+        if (Tabs.removable(id)) {
+            names.add("Remove this tab");
+            actions.add(() -> new AlertDialog.Builder(this).setTitle("Remove " + t.name + "?")
+                .setMessage(id == Apps.FAVOURITES ? "Its apps stay in their own tabs." : "Its apps are not uninstalled. They go back to the other tabs.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (d, n) -> { tabs.remove(t); rebuild(); }).show());
+        }
+        names.add("Add a tab");
+        actions.add(this::addTab);
+        choose(t.name, names.toArray(new String[0]), n -> actions.get(n).run());
+    }
+
+    private void pickApps(Tabs.Tab t) {
+        List<Item> shown = new ArrayList<>(), before = appsIn(t);
+        for (Item i : all) if (!apps.hidden(i)) shown.add(i);
+        boolean[] on = new boolean[shown.size()];
+        for (int n = 0; n < on.length; n++) on[n] = before.contains(shown.get(n));
+        new AlertDialog.Builder(this).setTitle("Apps in " + t.name)
+            .setMultiChoiceItems(labels(shown), on, (d, n, checked) -> on[n] = checked)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Done", (d, w) -> {
+                List<String> favourites = apps.favourites();
+                for (int n = 0; n < on.length; n++) {
+                    Item i = shown.get(n);
+                    if (on[n] == before.contains(i)) continue;
+                    if (t.id == Apps.FAVOURITES) { if (on[n]) favourites.add(i.key); else favourites.remove(i.key); }
+                    else if (on[n]) apps.setCategory(i, t.id);
+                    else apps.leave(i, t.id);
+                }
+                if (t.id == Apps.FAVOURITES) apps.saveFavourites(favourites);
+                rebuild();
+                menu.goToTab(t.id);
+            }).show();
+    }
+
+    private void askName(String title, String now, String button, TextChoice then) {
+        EditText e = new EditText(this);
+        e.setSingleLine();
+        e.setHint("Name");
+        e.setFilters(new InputFilter[] {new InputFilter.LengthFilter(24)});
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        e.setText(now);
+        e.setSelection(e.getText().length());
+        FrameLayout box = new FrameLayout(this);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -2);
+        p.setMargins(dp(20), dp(8), dp(20), 0);
+        box.addView(e, p);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(button, (x, n) -> then.take(e.getText().toString())).create();
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        d.show();
+        e.requestFocus();
+    }
+
+    private void pickIcon(Choice then) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(dp(12), dp(8), dp(12), dp(8));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(rows, new FrameLayout.LayoutParams(-1, -2));
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("Choose an icon").setView(scroll).setNegativeButton("Cancel", null).create();
+        TypedArray look = d.getContext().obtainStyledAttributes(new int[] {android.R.attr.textColorPrimary});
+        int colour = look.getColor(0, Color.GRAY);
+        look.recycle();
+        TypedValue press = new TypedValue();
+        d.getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackground, press, true);
+        LinearLayout row = null;
+        for (int n = 0; n < Glyphs.CHOICE.length; n++) {
+            if (n % 5 == 0) rows.addView(row = new LinearLayout(this), new LinearLayout.LayoutParams(-1, dp(58)));
+            int glyph = Glyphs.CHOICE[n];
+            GlyphButton b = new GlyphButton(d.getContext(), glyph, colour, Glyphs.CHOICE_NAMES[n]);
+            b.setBackgroundResource(press.resourceId);
+            b.setOnClickListener(v -> { d.dismiss(); then.take(glyph); });
+            row.addView(b, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        d.show();
     }
 
     // ---- Search

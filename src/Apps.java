@@ -123,8 +123,19 @@ class Apps {
 
     void saveFavourites(List<String> keys) { prefs.edit().putString("favourites", TextUtils.join("\n", keys)).apply(); }
 
-    int category(Item i) { return prefs.getInt("category:" + i.key, i.auto); }
+    /** The tab of an app: the one the user chose, else the one that suits it, as long as they exist. */
+    int category(Item i, Tabs tabs) {
+        int c = prefs.getInt("category:" + i.key, i.auto);
+        if (Tabs.holdsApps(c) && tabs.find(c) != null) return c;
+        return tabs.find(i.auto) != null ? i.auto : APPS;
+    }
+
     void setCategory(Item i, int c) { prefs.edit().putInt("category:" + i.key, c).apply(); }
+
+    /** Out of a tab: back to where it was at first, or to Apps if that is the same tab. */
+    void leave(Item i, int tab) {
+        if (i.auto == tab) setCategory(i, APPS); else prefs.edit().remove("category:" + i.key).apply();
+    }
 
     boolean hidden(Item i) { return prefs.getBoolean("hidden:" + i.key, false); }
     void hide(Item i, boolean on) {

@@ -22,15 +22,17 @@ class MenuView extends View {
         void activate(Item item);
         void options(Item item);
         void search();
+        void tab(int id);
     }
 
     static class Column {
+        final int id;
         final String name;
         final int glyph;
         List<Item> items = new ArrayList<>();
         int at;          // the chosen item
         float pos;       // where the list is now, on its way to "at"
-        Column(String name, int glyph) { this.name = name; this.glyph = glyph; }
+        Column(int id, String name, int glyph) { this.id = id; this.name = name; this.glyph = glyph; }
     }
 
     private final Host host;
@@ -73,18 +75,24 @@ class MenuView extends View {
 
     /** Keeps the place in each category as far as it still exists. */
     void setColumns(List<Column> next, int first) {
-        for (int i = 0; i < next.size(); i++) {
-            Column n = next.get(i);
-            n.at = i < columns.size() ? clamp(columns.get(i).at, n.items.size()) : 0;
+        int stay = columns.isEmpty() ? first : columns.get(column).id;
+        for (Column n : next) {
+            int old = place(columns, n.id);
+            n.at = old < 0 ? 0 : clamp(columns.get(old).at, n.items.size());
             n.pos = n.at;
         }
-        if (columns.isEmpty()) columnPos = column = first;
+        boolean fresh = columns.isEmpty();
         columns = next;
+        // The chosen tab stays chosen, also when it moved. If it went, its neighbour takes over.
+        int now = place(next, stay);
+        int before = column;
+        column = now >= 0 ? now : clamp(column, next.size());
+        if (fresh || now >= 0 && now != before) columnPos = column;
         invalidate();
     }
 
     void setResults(List<Item> items) {
-        results = items == null ? null : new Column("Search", Glyphs.SEARCH);
+        results = items == null ? null : new Column(-1, "Search", Glyphs.SEARCH);
         if (items != null) results.items = items;
         invalidate();
     }
@@ -96,7 +104,14 @@ class MenuView extends View {
         invalidate();
     }
 
-    void goTo(int c) {
+    private static int place(List<Column> in, int id) {
+        for (int i = 0; i < in.size(); i++) if (in.get(i).id == id) return i;
+        return -1;
+    }
+
+    void goToTab(int id) { goTo(place(columns, id)); }
+
+    private void goTo(int c) {
         if (c < 0 || c >= columns.size()) return;
         column = c;
         shown().at = 0;
@@ -205,7 +220,8 @@ class MenuView extends View {
         if (near > 0.02f) {
             text.setTextSize(13 * sp);
             text.setTextAlign(Paint.Align.CENTER);
-            write(c, columns.get(i).name, x, y + 37 * dp, (int) (255 * near));
+            String s = TextUtils.ellipsize(columns.get(i).name, text, 170 * dp, TextUtils.TruncateAt.END).toString();
+            write(c, s, x, y + 37 * dp, (int) (255 * near));
             text.setTextAlign(Paint.Align.LEFT);
         }
     }
@@ -354,8 +370,18 @@ class MenuView extends View {
 
     private void held() {
         if (drag != 0) return;
+        if (results == null && Math.abs(downY - crossY()) < 42 * dp) {
+            int n = Math.round(columnPos + (downX - crossX()) / gapX());
+            if (n < 0 || n >= columns.size()) return;
+            drag = 3;
+            column = n;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            invalidate();
+            host.tab(columns.get(n).id);
+            return;
+        }
         int i = itemAt(downX, downY);
-        if (i < 0 || (results == null && Math.abs(downY - crossY()) < 42 * dp)) return;
+        if (i < 0) return;
         drag = 3;
         shown().at = i;
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);

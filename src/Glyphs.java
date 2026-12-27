@@ -8,7 +8,15 @@ import android.graphics.Path;
 class Glyphs {
     static final int SETTINGS = 0, STAR = 1, APPS = 2, GAMES = 3, VIDEO = 4, MUSIC = 5, PHOTOS = 6, NETWORK = 7,
             SEARCH = 8, WIFI = 9, BLUETOOTH = 10, DISPLAY = 11, SOUND = 12, BATTERY = 13, COLOUR = 14, WAVE = 15,
-            UPDATE = 16, HOME = 17, HIDDEN = 18, ROTATE = 19, INFO = 20, PICTURE = PHOTOS;
+            UPDATE = 16, HOME = 17, HIDDEN = 18, ROTATE = 19, INFO = 20, PICTURE = PHOTOS,
+            WORK = 21, HEART = 22, CHAT = 23, MAIL = 24, MONEY = 25, CART = 26, BOOK = 27, PLACE = 28, CAR = 29,
+            PEOPLE = 30, FOOD = 31, PULSE = 32, CODE = 33, CLOUD = 34, LOCK = 35, BELL = 36, TABS = 37;
+
+    /** What a tab can have. The numbers are saved with the tab, so they must stay as they are. */
+    static final int[] CHOICE = {STAR, HEART, HOME, WORK, PEOPLE, CHAT, MAIL, BELL, MONEY, CART, BOOK, FOOD, PLACE, CAR, PULSE, CODE,
+            CLOUD, LOCK, GAMES, VIDEO, MUSIC, PHOTOS, NETWORK, APPS, SETTINGS};
+    static final String[] CHOICE_NAMES = {"Star", "Heart", "House", "Briefcase", "People", "Chat", "Mail", "Bell", "Card", "Cart", "Book",
+            "Food", "Place", "Car", "Health", "Code", "Cloud", "Lock", "Games", "Video", "Music", "Photos", "Globe", "Grid", "Sliders"};
 
     private static final Path path = new Path();
 
@@ -112,6 +120,79 @@ class Glyphs {
                 break;
             case ROTATE:
                 c.drawRoundRect(3, 8, 11, 21, 2, 2, p); c.drawRoundRect(9, 3, 21, 11, 2, 2, p);
+                break;
+            case WORK:
+                c.drawRoundRect(2.5f, 7, 21.5f, 20, 2.5f, 2.5f, p);
+                path.moveTo(8.5f, 7); path.lineTo(8.5f, 4); path.lineTo(15.5f, 4); path.lineTo(15.5f, 7);
+                line(2.5f, 13, 21.5f, 13);
+                break;
+            case HEART:
+                path.moveTo(12, 20.5f); path.cubicTo(-3, 11, 5, -1, 12, 7); path.cubicTo(19, -1, 27, 11, 12, 20.5f); path.close();
+                break;
+            case CHAT:
+                path.moveTo(6, 4); path.lineTo(18, 4); path.cubicTo(20, 4, 21.5f, 5.5f, 21.5f, 7.5f); path.lineTo(21.5f, 13);
+                path.cubicTo(21.5f, 15, 20, 16.5f, 18, 16.5f); path.lineTo(11, 16.5f); path.lineTo(6.5f, 20.5f); path.lineTo(6.5f, 16.5f);
+                path.cubicTo(4, 16.5f, 2.5f, 15, 2.5f, 13); path.lineTo(2.5f, 7.5f); path.cubicTo(2.5f, 5.5f, 4, 4, 6, 4); path.close();
+                break;
+            case MAIL:
+                c.drawRoundRect(2, 5, 22, 19, 2.5f, 2.5f, p);
+                path.moveTo(3, 7); path.lineTo(12, 13.5f); path.lineTo(21, 7);
+                break;
+            case MONEY:
+                c.drawRoundRect(2, 5, 22, 19, 2.5f, 2.5f, p); line(2, 9.5f, 22, 9.5f); line(6, 15, 10, 15);
+                break;
+            case CART:
+                path.moveTo(2, 4); path.lineTo(5, 4); path.lineTo(8, 15.5f); path.lineTo(18.5f, 15.5f); path.lineTo(21, 7.5f); path.lineTo(6, 7.5f);
+                c.drawCircle(9.5f, 19.5f, 1.5f, p); c.drawCircle(17, 19.5f, 1.5f, p);
+                break;
+            case BOOK:
+                path.moveTo(12, 6.5f); path.cubicTo(9, 4, 5, 4, 2.5f, 5); path.lineTo(2.5f, 18.5f); path.cubicTo(5, 17.5f, 9, 17.5f, 12, 20);
+                path.cubicTo(15, 17.5f, 19, 17.5f, 21.5f, 18.5f); path.lineTo(21.5f, 5); path.cubicTo(19, 4, 15, 4, 12, 6.5f);
+                line(12, 6.5f, 12, 20);
+                break;
+            case PLACE:
+                path.moveTo(12, 21.5f); path.cubicTo(6, 15, 4.5f, 12, 4.5f, 9.5f); path.cubicTo(4.5f, 0, 19.5f, 0, 19.5f, 9.5f);
+                path.cubicTo(19.5f, 12, 18, 15, 12, 21.5f); path.close();
+                c.drawCircle(12, 9.5f, 2.6f, p);
+                break;
+            case CAR:
+                path.moveTo(2.5f, 16.5f); path.lineTo(2.5f, 12.5f); path.lineTo(5, 11); path.lineTo(7.5f, 6.5f); path.lineTo(16, 6.5f);
+                path.lineTo(19, 11); path.lineTo(21.5f, 12.5f); path.lineTo(21.5f, 16.5f); path.close();
+                line(5, 11, 19, 11);
+                c.drawCircle(7, 17.5f, 2, p); c.drawCircle(17, 17.5f, 2, p);
+                break;
+            case PEOPLE:
+                c.drawCircle(9, 8, 3.5f, p); c.drawArc(2.5f, 13.5f, 15.5f, 27, 180, 180, false, p); line(2.5f, 20.2f, 15.5f, 20.2f);
+                c.drawArc(13, 4.5f, 20, 11.5f, -110, 200, false, p); path.moveTo(17, 14); path.cubicTo(20, 14.5f, 21.5f, 17, 21.5f, 20.2f);
+                break;
+            case FOOD:
+                line(7, 3, 7, 21); path.moveTo(3.8f, 3); path.lineTo(3.8f, 7.5f); path.cubicTo(3.8f, 11.5f, 10.2f, 11.5f, 10.2f, 7.5f); path.lineTo(10.2f, 3);
+                path.moveTo(17.5f, 21); path.lineTo(17.5f, 3); path.cubicTo(13.5f, 5, 13.5f, 11, 14, 13.5f); path.lineTo(17.5f, 13.5f);
+                break;
+            case PULSE:
+                path.moveTo(2, 12.5f); path.lineTo(7, 12.5f); path.lineTo(9.5f, 5); path.lineTo(14, 19.5f); path.lineTo(16.5f, 12.5f); path.lineTo(22, 12.5f);
+                break;
+            case CODE:
+                path.moveTo(7.5f, 6.5f); path.lineTo(2, 12); path.lineTo(7.5f, 17.5f);
+                path.moveTo(16.5f, 6.5f); path.lineTo(22, 12); path.lineTo(16.5f, 17.5f); line(13.8f, 4, 10.2f, 20);
+                break;
+            case CLOUD:
+                path.moveTo(6.5f, 19); path.cubicTo(0.5f, 19, 0.5f, 11, 6.5f, 11); path.cubicTo(6.5f, 3, 17.5f, 3, 17.5f, 10.5f);
+                path.cubicTo(23.5f, 10.5f, 23.5f, 19, 17.5f, 19); path.close();
+                break;
+            case LOCK:
+                c.drawRoundRect(4.5f, 10.5f, 19.5f, 21, 2.5f, 2.5f, p);
+                path.moveTo(8, 10.5f); path.lineTo(8, 7.5f); path.cubicTo(8, 1.5f, 16, 1.5f, 16, 7.5f); path.lineTo(16, 10.5f);
+                dot(c, 12, 15.7f, p);
+                break;
+            case BELL:
+                path.moveTo(4, 17.5f); path.lineTo(20, 17.5f); path.cubicTo(17.5f, 14.5f, 18, 12, 18, 10); path.cubicTo(18, 1, 6, 1, 6, 10);
+                path.cubicTo(6, 12, 6.5f, 14.5f, 4, 17.5f); path.close();
+                c.drawArc(9.5f, 16.5f, 14.5f, 22, 20, 140, false, p);
+                break;
+            case TABS:
+                c.drawRoundRect(2, 8.5f, 8, 15.5f, 1.5f, 1.5f, p); c.drawRoundRect(10.5f, 8.5f, 16.5f, 15.5f, 1.5f, 1.5f, p);
+                line(18.5f, 12, 23, 12); line(20.75f, 9.75f, 20.75f, 14.25f);
                 break;
             default:
                 c.drawCircle(12, 12, 9.2f, p); line(12, 11, 12, 16.5f); dot(c, 12, 7.6f, p);

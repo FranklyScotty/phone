@@ -47,6 +47,48 @@ P
 if [ -n "$XY" ]; then adb shell input tap $XY; else echo "no photo found in the picker"; fi
 sleep 6
 adb exec-out screencap -p > shots/6.png
+
+# A tab of one's own. tap: the middle of what has this text or description
+tap() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb pull /sdcard/ui.xml shots/ui.xml >/dev/null
+  XY=$(python3 - "$1" <<'P'
+import re, sys
+s = open('shots/ui.xml').read()
+t = re.escape(sys.argv[1])
+m = re.search(r'<node[^>]*?(?:text|content-desc)="' + t + r'"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', s, re.I)
+if not m: sys.exit('not on the screen: ' + sys.argv[1])
+a, b, c, d = map(int, m.groups())
+print((a + c) // 2, (b + d) // 2)
+P
+)
+  adb shell input tap $XY
+  sleep 2
+}
+adb shell input keyevent DPAD_DOWN; adb shell input keyevent DPAD_DOWN; sleep 1; adb shell input keyevent DPAD_UP; sleep 1
+adb shell input keyevent ENTER; sleep 2
+adb exec-out screencap -p > shots/7.png
+tap "Add a tab"
+adb shell input text Work; sleep 1
+tap Next
+adb exec-out screencap -p > shots/8.png
+tap Briefcase
+tap Calendar
+tap Contacts
+adb exec-out screencap -p > shots/9.png
+tap Done
+sleep 1
+adb exec-out screencap -p > shots/10.png
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb pull /sdcard/ui.xml shots/ui.xml >/dev/null
+grep -q 'content-desc="Work, Calendar"' shots/ui.xml || { echo "the new tab is not there"; exit 1; }
+# It is still there after a restart
+adb shell am force-stop my.crossbar.home
+adb shell am start -W -n my.crossbar.home/.HomeActivity
+sleep 6
+for k in 1 2 3 4 5 6 7 8 9; do adb shell input keyevent DPAD_RIGHT; done
+sleep 2
+adb exec-out screencap -p > shots/11.png
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb pull /sdcard/ui.xml shots/ui.xml >/dev/null
+grep -q 'content-desc="Work, Calendar"' shots/ui.xml || { echo "the new tab was lost"; exit 1; }
 adb logcat -d > shots/log.txt
 if grep -E 'FATAL EXCEPTION|E Crossbar' -A25 shots/log.txt | grep -E 'crossbar|Crossbar' ; then echo "it crashed"; exit 1; fi
 adb shell pidof my.crossbar.home
