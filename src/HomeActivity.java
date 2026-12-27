@@ -1,0 +1,397 @@
+package my.crossbar.home;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.LauncherApps;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.os.UserHandle;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.format.DateFormat;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class HomeActivity extends Activity implements MenuView.Host {
+    // Top and bottom of the background. The first twelve belong to the months.
+    static final String[] COLOUR_NAMES = {"Frost", "Plum", "Moss", "Blossom", "Leaf", "Lagoon", "Ocean", "Dusk", "Amber", "Rust", "Slate", "Ember", "Black"};
+    static final int[][] COLOURS = {
+        {0x3C5A78, 0x8FA9BD}, {0x3A1E4F, 0x8B5A94}, {0x1D4030, 0x6E9A5C}, {0x6B2C50, 0xC98AA4}, {0x1F5427, 0x7FB04A}, {0x0D4A55, 0x3FA79B},
+        {0x0B2F63, 0x2F86B8}, {0x231B56, 0x7A63AE}, {0x5A3A0C, 0xB98A35}, {0x56250F, 0xB0652F}, {0x26303A, 0x68747F}, {0x4A0F18, 0xA83C3C}, {0x000000, 0x0A0A0C}};
+    static final String[] ROTATION = {"Follow the phone", "Portrait", "Landscape"};
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private SharedPreferences prefs;
+    private Apps apps;
+    private List<Item> all = new ArrayList<>();
+    private WaveView wave;
+    private MenuView menu;
+    private EditText search;
+    private boolean pressed;
+
+    private final LauncherApps.Callback changes = new LauncherApps.Callback() {
+        @Override public void onPackageRemoved(String p, UserHandle u) { reload(); }
+        @Override public void onPackageAdded(String p, UserHandle u) { reload(); }
+        @Override public void onPackageChanged(String p, UserHandle u) { reload(); }
+        @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { reload(); }
+        @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { reload(); }
+    };
+    private final Runnable load = () -> worker.execute(() -> {
+        List<Item> found = apps.load();
+        runOnUiThread(() -> { all = found; rebuild(); });
+    });
+    private final BroadcastReceiver ticks = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { refresh(); }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setNavigationBarContrastEnforced(false);
+        prefs = getSharedPreferences("crossbar", MODE_PRIVATE);
+        apps = new Apps(this, prefs);
+
+        FrameLayout root = new FrameLayout(this);
+        wave = new WaveView(this);
+        menu = new MenuView(this, this);
+        search = field();
+        root.addView(wave, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(menu, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(search, new FrameLayout.LayoutParams(-1, -2));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            menu.setInsets(i.left, i.top, i.right, i.bottom);
+            int m = dp(16);
+            FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) search.getLayoutParams();
+            p.setMargins(i.left + m, i.top + dp(8), i.right + m, 0);
+            search.setLayoutParams(p);
+            return WindowInsets.CONSUMED;
+        });
+        setContentView(root);
+        menu.requestFocus();
+
+        // A home screen has nowhere to go back to: Back only closes the search.
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::closeSearch);
+        getSystemService(LauncherApps.class).registerCallback(changes);
+        rotation();
+        rebuild();
+        reload();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        IntentFilter f = new IntentFilter(Intent.ACTION_TIME_TICK);
+        f.addAction(Intent.ACTION_TIME_CHANGED);
+        f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        f.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+        registerReceiver(ticks, f);
+        refresh();
+        wave.onResume();
+        wave.show(true);
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        unregisterReceiver(ticks);
+        wave.show(false);
+        wave.onPause();
+        closeSearch();
+    }
+
+    @Override protected void onDestroy() {
+        getSystemService(LauncherApps.class).unregisterCallback(changes);
+        worker.shutdownNow();
+        super.onDestroy();
+    }
+
+    /** The Home button while the launcher is there already. */
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        closeSearch();
+        menu.goTo(Apps.FAVOURITES);
+    }
+
+    /** The clock, and what depends on the date or on the battery saver. */
+    private void refresh() {
+        Date now = new Date();
+        String day = DateFormat.format(DateFormat.getBestDateTimePattern(getResources().getConfiguration().getLocales().get(0), "EEEdMMM"), now).toString();
+        menu.setClock(day + "   " + DateFormat.getTimeFormat(this).format(now));
+        int c = prefs.getInt("colour", -1);
+        int[] pair = COLOURS[c >= 0 && c < COLOURS.length ? c : Calendar.getInstance().get(Calendar.MONTH)];
+        wave.colours(pair[0], pair[1]);
+        wave.move(prefs.getBoolean("moving", true) && !getSystemService(PowerManager.class).isPowerSaveMode());
+    }
+
+    // ---- What the menu holds
+
+    private void reload() {
+        menu.removeCallbacks(load);
+        menu.postDelayed(load, all.isEmpty() ? 0 : 400);   // updates come in bursts
+    }
+
+    private void rebuild() {
+        List<MenuView.Column> columns = new ArrayList<>();
+        for (int i = 0; i < Apps.NAMES.length; i++) columns.add(new MenuView.Column(Apps.NAMES[i], Apps.GLYPHS[i]));
+        columns.get(Apps.SETTINGS).items = settings();
+        for (String key : apps.favourites())
+            for (Item i : all) if (i.key.equals(key) && !apps.hidden(i)) columns.get(Apps.FAVOURITES).items.add(i);
+        for (Item i : all) {
+            int c = apps.category(i);
+            if (!apps.hidden(i)) columns.get(c >= Apps.APPS && c < columns.size() ? c : Apps.APPS).items.add(i);
+        }
+        for (int i = 1; i < columns.size(); i++)
+            if (columns.get(i).items.isEmpty())
+                columns.get(i).items.add(new Item(all.isEmpty() ? "Loading…" : "Nothing here yet",
+                    all.isEmpty() ? "" : i == Apps.FAVOURITES ? "Hold an app to add it" : "Hold an app to move it here", Glyphs.INFO, null));
+        menu.setColumns(columns, Apps.FAVOURITES);
+        if (search.getVisibility() == View.VISIBLE) results();
+    }
+
+    private List<Item> settings() {
+        int c = prefs.getInt("colour", -1);
+        boolean moving = prefs.getBoolean("moving", true);
+        List<Item> s = new ArrayList<>();
+        s.add(system("Wi-Fi and internet", Glyphs.WIFI, Settings.ACTION_WIRELESS_SETTINGS));
+        s.add(system("Bluetooth", Glyphs.BLUETOOTH, Settings.ACTION_BLUETOOTH_SETTINGS));
+        s.add(system("Display", Glyphs.DISPLAY, Settings.ACTION_DISPLAY_SETTINGS));
+        s.add(system("Sound", Glyphs.SOUND, Settings.ACTION_SOUND_SETTINGS));
+        s.add(system("Battery", Glyphs.BATTERY, Intent.ACTION_POWER_USAGE_SUMMARY));
+        s.add(system("All system settings", Glyphs.SETTINGS, Settings.ACTION_SETTINGS));
+        s.add(new Item("Background color", c < 0 ? "Changes with the month" : COLOUR_NAMES[c], Glyphs.COLOUR, this::pickColour));
+        s.add(new Item("Moving wave", moving ? "On; stops in Battery Saver" : "Off", Glyphs.WAVE, () -> {
+            prefs.edit().putBoolean("moving", !moving).apply();
+            refresh();
+            rebuild();
+        }));
+        s.add(new Item("Screen rotation", ROTATION[prefs.getInt("rotation", 0)], Glyphs.ROTATE, () -> choose("Screen rotation", ROTATION, n -> {
+            prefs.edit().putInt("rotation", n).apply();
+            rotation();
+            rebuild();
+        })));
+        s.add(new Item("Hidden apps", "Show them again", Glyphs.HIDDEN, this::pickHidden));
+        s.add(system("Default home app", Glyphs.HOME, Settings.ACTION_HOME_SETTINGS));
+        s.add(new Item("Update Crossbar", "Version " + Updater.current(this), Glyphs.UPDATE, () -> Updater.check(this)));
+        return s;
+    }
+
+    private Item system(String label, int glyph, String action) {
+        return new Item(label, "", glyph, () -> open(new Intent(action)));
+    }
+
+    private void open(Intent i) {
+        try {
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (RuntimeException e) {
+            say("This phone has no screen for that");
+        }
+    }
+
+    private void rotation() {
+        int[] to = {ActivityInfo.SCREEN_ORIENTATION_USER, ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE};
+        setRequestedOrientation(to[prefs.getInt("rotation", 0)]);
+    }
+
+    // ---- Choices
+
+    private interface Choice { void take(int n); }
+
+    private void choose(String title, String[] names, Choice then) {
+        new AlertDialog.Builder(this).setTitle(title).setItems(names, (d, n) -> then.take(n)).show();
+    }
+
+    private void pickColour() {
+        String[] names = new String[COLOUR_NAMES.length + 1];
+        names[0] = "Changes with the month";
+        System.arraycopy(COLOUR_NAMES, 0, names, 1, COLOUR_NAMES.length);
+        choose("Background color", names, n -> {
+            prefs.edit().putInt("colour", n - 1).apply();
+            refresh();
+            rebuild();
+        });
+    }
+
+    private void pickHidden() {
+        List<Item> hidden = new ArrayList<>();
+        for (Item i : all) if (apps.hidden(i)) hidden.add(i);
+        if (hidden.isEmpty()) { say("No apps are hidden"); return; }
+        choose("Tap an app to show it again", labels(hidden), n -> { apps.hide(hidden.get(n), false); rebuild(); });
+    }
+
+    private static String[] labels(List<Item> items) {
+        String[] s = new String[items.size()];
+        for (int i = 0; i < s.length; i++) s[i] = items.get(i).label;
+        return s;
+    }
+
+    @Override public void activate(Item i) {
+        if (i.app == null) {
+            if (i.run != null) i.run.run();
+            return;
+        }
+        try {
+            getSystemService(LauncherApps.class).startMainActivity(i.app, i.user, null, null);
+        } catch (RuntimeException e) {
+            say(i.label + " could not be opened");
+        }
+    }
+
+    @Override public void options(Item i) {
+        if (i == null || i.app == null) return;
+        List<String> favourites = apps.favourites();
+        int place = favourites.indexOf(i.key);
+        List<String> names = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        names.add(place < 0 ? "Add to Favorites" : "Remove from Favorites");
+        actions.add(() -> {
+            if (place < 0) favourites.add(i.key); else favourites.remove(place);
+            apps.saveFavourites(favourites);
+        });
+        if (place > 0) {
+            names.add("Move up in Favorites");
+            actions.add(() -> {
+                favourites.remove(place);
+                favourites.add(place - 1, i.key);
+                apps.saveFavourites(favourites);
+            });
+        }
+        names.add("Move to another category");
+        actions.add(() -> {
+            String[] to = java.util.Arrays.copyOfRange(Apps.NAMES, Apps.APPS, Apps.NAMES.length);
+            choose("Move " + i.label + " to", to, n -> { apps.setCategory(i, n + Apps.APPS); rebuild(); });
+        });
+        names.add("Hide");
+        actions.add(() -> apps.hide(i, true));
+        names.add("App info");
+        actions.add(() -> {
+            try {
+                getSystemService(LauncherApps.class).startAppDetailsActivity(i.app, i.user, null, null);
+            } catch (RuntimeException e) {
+                say("App info could not be opened");
+            }
+        });
+        names.add("Uninstall");
+        actions.add(() -> open(new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", i.app.getPackageName(), null))
+            .putExtra(Intent.EXTRA_USER, i.user)));
+        choose(i.label, names.toArray(new String[0]), n -> { actions.get(n).run(); rebuild(); });
+    }
+
+    // ---- Search
+
+    private EditText field() {
+        EditText e = new EditText(this);
+        e.setHint("Search apps");
+        e.setTextColor(Color.WHITE);
+        e.setHintTextColor(0xB0FFFFFF);
+        e.setSingleLine();
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        e.setVisibility(View.GONE);
+        e.setOnEditorActionListener((v, action, key) -> {
+            if (action != EditorInfo.IME_ACTION_GO) return false;
+            launchChosen();
+            return true;
+        });
+        e.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { if (search.getVisibility() == View.VISIBLE) results(); }
+        });
+        return e;
+    }
+
+    private void results() {
+        List<Item> shown = new ArrayList<>();
+        for (Item i : all) if (!apps.hidden(i)) shown.add(i);
+        menu.setResults(Apps.find(shown, search.getText().toString()));
+    }
+
+    @Override public void search() { openSearch(""); }
+
+    private void openSearch(String start) {
+        search.setText(start);
+        search.setSelection(start.length());
+        search.setVisibility(View.VISIBLE);
+        search.requestFocus();
+        results();
+        getSystemService(InputMethodManager.class).showSoftInput(search, 0);
+    }
+
+    private void closeSearch() {
+        if (search.getVisibility() != View.VISIBLE) return;
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(), 0);
+        search.setVisibility(View.GONE);
+        menu.setResults(null);
+        menu.requestFocus();
+    }
+
+    private void launchChosen() {
+        Item i = menu.chosen();
+        if (i != null) activate(i);
+    }
+
+    // ---- Keyboard and controller. Android turns the stick into arrow keys by itself.
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        boolean searching = search.getVisibility() == View.VISIBLE, down = e.getAction() == KeyEvent.ACTION_DOWN;
+        int dx = 0, dy = 0;
+        switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_LEFT: dx = -1; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: dx = 1; break;
+            case KeyEvent.KEYCODE_DPAD_UP: dy = -1; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: dy = 1; break;
+            case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_PAGE_UP: dy = -6; break;
+            case KeyEvent.KEYCODE_BUTTON_R1: case KeyEvent.KEYCODE_PAGE_DOWN: dy = 6; break;
+            case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER: case KeyEvent.KEYCODE_BUTTON_A:
+                if (down && e.getRepeatCount() == 0) pressed = true;
+                else if (down && pressed) { pressed = false; options(menu.chosen()); }
+                else if (!down && pressed) { pressed = false; launchChosen(); }
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_Y: case KeyEvent.KEYCODE_MENU:
+                if (down && e.getRepeatCount() == 0) options(menu.chosen());
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_X: case KeyEvent.KEYCODE_SEARCH:
+                if (down && e.getRepeatCount() == 0 && !searching) openSearch("");
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_ESCAPE:
+                if (down) closeSearch();
+                return true;
+            default:
+                int c = e.getUnicodeChar();
+                if (!searching && down && c > ' ' && (c & 0x80000000) == 0 && !e.isCtrlPressed()) {
+                    openSearch(new String(Character.toChars(c)));
+                    return true;
+                }
+                return super.dispatchKeyEvent(e);
+        }
+        if (searching && dx != 0) return super.dispatchKeyEvent(e);    // moves the cursor
+        if (down) menu.step(dx, dy);
+        return true;
+    }
+
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    private void say(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+}
