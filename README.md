@@ -14,6 +14,9 @@ Install `crossbar.apk` from the newest release, open it, and choose Settings > D
 | Search | magnifier | X | start typing |
 | Close the search | Back | B | Esc |
 
+Settings > Wallpaper puts a photo of yours behind the wave. The app keeps its own copy and needs no
+access to your other photos.
+
 Every push to `main` builds, tries it on an emulator, and makes a release. `key.p12` is in the
 repository on purpose, so that there are no secrets to set up: anyone can sign with it, so only
 install builds from this repository's releases.

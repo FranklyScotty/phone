@@ -8,7 +8,7 @@ import android.graphics.Path;
 class Glyphs {
     static final int SETTINGS = 0, STAR = 1, APPS = 2, GAMES = 3, VIDEO = 4, MUSIC = 5, PHOTOS = 6, NETWORK = 7,
             SEARCH = 8, WIFI = 9, BLUETOOTH = 10, DISPLAY = 11, SOUND = 12, BATTERY = 13, COLOUR = 14, WAVE = 15,
-            UPDATE = 16, HOME = 17, HIDDEN = 18, ROTATE = 19, INFO = 20;
+            UPDATE = 16, HOME = 17, HIDDEN = 18, ROTATE = 19, INFO = 20, PICTURE = PHOTOS;
 
     private static final Path path = new Path();
 

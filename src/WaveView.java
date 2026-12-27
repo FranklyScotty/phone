@@ -1,10 +1,14 @@
 package my.crossbar.home;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
 import android.os.SystemClock;
 import android.util.Log;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -25,7 +29,12 @@ class WaveView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile float[] top = {0, 0, 0}, low = {0, 0, 0};
     private final float density;
     private float span = 1;
-    private int sky, ribbon, dust;
+    private int sky, ribbon, dust, picture;
+    private volatile File photo;           // null: the colours are the background
+    private volatile float bright = 1;
+    private volatile boolean photoChanged;
+    private int texture;                   // 0: none
+    private float photoShape, screenShape = 1;
     private int[] buffers = new int[3];
 
     WaveView(Context c) {
@@ -42,6 +51,16 @@ class WaveView extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.low = rgb(low);
         requestRender();
     }
+
+    /** A photo behind the wave, or null. The file is read again each time. */
+    void photo(File file, float bright) {
+        photo = file;
+        this.bright = bright;
+        photoChanged = true;
+        requestRender();
+    }
+
+    void bright(float b) { bright = b; requestRender(); }
 
     void move(boolean on) { moving = on; restart(); }
     void show(boolean on) { visible = on; restart(); }
@@ -64,6 +83,9 @@ class WaveView extends GLSurfaceView implements GLSurfaceView.Renderer {
         sky = program("sky");
         ribbon = program("ribbon");
         dust = program("dust");
+        picture = program("photo");
+        texture = 0;                       // the old one went with the old surface
+        photoChanged = true;
         GLES20.glGenBuffers(3, buffers, 0);
         fill(0, new float[] {-1, -1, 1, -1, -1, 1, 1, 1});
         float[] v = new float[WIDE * (LONG + 1) * 4];
@@ -85,17 +107,15 @@ class WaveView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) { 
         GLES20.glViewport(0, 0, w, h);
+        screenShape = (float) w / h;
         span = Math.max(0.45f, Math.min(1, (float) w / h));
     }
 
     @Override public void onDrawFrame(GL10 gl) {
         float t = (float) (SystemClock.uptimeMillis() % (LOOP * 1000L) * (2 * Math.PI) / (LOOP * 1000.0));
         GLES20.glDisable(GLES20.GL_BLEND);
-        use(sky, 0, 2);
-        float[] a = top, b = low;
-        GLES20.glUniform3f(at(sky, "top"), a[0], a[1], a[2]);
-        GLES20.glUniform3f(at(sky, "low"), b[0], b[1], b[2]);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        if (photoChanged) loadPhoto();
+        if (texture != 0) drawPhoto(); else drawSky();
 
         GLES20.glEnable(GLES20.GL_BLEND);
         use(ribbon, 1, 2);
@@ -112,6 +132,43 @@ class WaveView extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES20.glUniform1f(at(dust, "t"), t);
         GLES20.glUniform1f(at(dust, "size"), 4 * density);
         GLES20.glDrawArrays(GLES20.GL_POINTS, 0, DUST);
+    }
+
+    private void drawSky() {
+        use(sky, 0, 2);
+        float[] a = top, b = low;
+        GLES20.glUniform3f(at(sky, "top"), a[0], a[1], a[2]);
+        GLES20.glUniform3f(at(sky, "low"), b[0], b[1], b[2]);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    /** Fills the screen and cuts off what is too wide or too high. */
+    private void drawPhoto() {
+        use(picture, 0, 2);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
+        GLES20.glUniform1f(at(picture, "bright"), bright);
+        GLES20.glUniform2f(at(picture, "crop"), Math.min(1, screenShape / photoShape), Math.min(1, photoShape / screenShape));
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    private void loadPhoto() {
+        photoChanged = false;
+        if (texture != 0) GLES20.glDeleteTextures(1, new int[] {texture}, 0);
+        texture = 0;
+        File f = photo;
+        Bitmap b = f == null ? null : BitmapFactory.decodeFile(f.getPath());
+        if (b == null) return;
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        texture = t[0];
+        photoShape = (float) b.getWidth() / b.getHeight();
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0);
+        b.recycle();
     }
 
     private static int at(int program, String name) { return GLES20.glGetUniformLocation(program, name); }

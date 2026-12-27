@@ -9,12 +9,15 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherApps;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.UserHandle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
@@ -29,6 +32,10 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
@@ -42,6 +49,9 @@ public class HomeActivity extends Activity implements MenuView.Host {
     static final int[][] COLOURS = {
         {0x3C5A78, 0x8FA9BD}, {0x3A1E4F, 0x8B5A94}, {0x1D4030, 0x6E9A5C}, {0x6B2C50, 0xC98AA4}, {0x1F5427, 0x7FB04A}, {0x0D4A55, 0x3FA79B},
         {0x0B2F63, 0x2F86B8}, {0x231B56, 0x7A63AE}, {0x5A3A0C, 0xB98A35}, {0x56250F, 0xB0652F}, {0x26303A, 0x68747F}, {0x4A0F18, 0xA83C3C}, {0x000000, 0x0A0A0C}};
+    static final String[] BRIGHTNESS = {"As it is", "A little darker", "Dark"};
+    private static final float[] BRIGHT = {1, 0.7f, 0.45f};
+    private static final int PICK_PHOTO = 1;
     static final String[] ROTATION = {"Follow the phone", "Portrait", "Landscape"};
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -97,6 +107,7 @@ public class HomeActivity extends Activity implements MenuView.Host {
         // A home screen has nowhere to go back to: Back only closes the search.
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::closeSearch);
         getSystemService(LauncherApps.class).registerCallback(changes);
+        if (photo().exists()) wave.photo(photo(), bright());
         rotation();
         rebuild();
         reload();
@@ -181,7 +192,8 @@ public class HomeActivity extends Activity implements MenuView.Host {
         s.add(system("Sound", Glyphs.SOUND, Settings.ACTION_SOUND_SETTINGS));
         s.add(system("Battery", Glyphs.BATTERY, Intent.ACTION_POWER_USAGE_SUMMARY));
         s.add(system("All system settings", Glyphs.SETTINGS, Settings.ACTION_SETTINGS));
-        s.add(new Item("Background color", c < 0 ? "Changes with the month" : COLOUR_NAMES[c], Glyphs.COLOUR, this::pickColour));
+        s.add(new Item("Background color", photo().exists() ? "Behind your wallpaper" : c < 0 ? "Changes with the month" : COLOUR_NAMES[c], Glyphs.COLOUR, this::pickColour));
+        s.add(new Item("Wallpaper", photo().exists() ? "Your photo" : "None", Glyphs.PICTURE, this::wallpaper));
         s.add(new Item("Moving wave", moving ? "On; stops in Battery Saver" : "Off", Glyphs.WAVE, () -> {
             prefs.edit().putBoolean("moving", !moving).apply();
             refresh();
@@ -231,6 +243,69 @@ public class HomeActivity extends Activity implements MenuView.Host {
             prefs.edit().putInt("colour", n - 1).apply();
             refresh();
             rebuild();
+        });
+    }
+
+    // ---- Wallpaper: a copy of the photo, so that it stays if the original goes
+
+    private File photo() { return new File(getFilesDir(), "wallpaper.jpg"); }
+    private float bright() { return BRIGHT[prefs.getInt("brightness", 1)]; }
+
+    private void wallpaper() {
+        if (!photo().exists()) { pickPhoto(); return; }
+        choose("Wallpaper", new String[] {"Choose another photo", "Brightness", "Remove"}, n -> {
+            if (n == 0) pickPhoto();
+            else if (n == 1) choose("Brightness", BRIGHTNESS, b -> {
+                prefs.edit().putInt("brightness", b).apply();
+                wave.bright(bright());
+            });
+            else {
+                photo().delete();
+                wave.photo(null, 1);
+                rebuild();
+            }
+        });
+    }
+
+    /** Android's own picker: the app sees only the photo that is chosen, and needs no permission. */
+    private void pickPhoto() {
+        try {
+            startActivityForResult(new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), PICK_PHOTO);
+        } catch (RuntimeException e) {
+            say("The photo picker could not be opened");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_PHOTO || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri from = data.getData();
+        worker.execute(() -> {
+            String problem = null;
+            File part = new File(getFilesDir(), "wallpaper.part");
+            try {
+                // Turned the right way up, and no larger than a screen can show.
+                Bitmap b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), from), (d, info, s) -> {
+                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                    float k = Math.min(1, 3200f / Math.max(w, h));
+                    d.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+                try (OutputStream out = new FileOutputStream(part)) {
+                    if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException("not saved");
+                }
+                b.recycle();
+                if (!part.renameTo(photo())) throw new IOException("not saved");
+            } catch (IOException | RuntimeException e) {
+                part.delete();
+                problem = "That photo could not be used";
+            }
+            String p = problem;
+            runOnUiThread(() -> {
+                if (p != null) { say(p); return; }
+                wave.photo(photo(), bright());
+                rebuild();
+            });
         });
     }
 
