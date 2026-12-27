@@ -18,7 +18,7 @@ import org.json.JSONObject;
 
 /** Installs crossbar.apk from the newest GitHub release. Releases are tagged v<versionCode>. */
 public class Updater {
-    static final String LATEST = "https://api.github.com/repos/FranklyScotty/app-1646f29f434f/releases/latest";
+    static final String LATEST = "https://api.github.com/repos/FranklyScotty/phone/releases/latest";
     static final String ASSET = "crossbar.apk";
 
     static long current(Context c) {
